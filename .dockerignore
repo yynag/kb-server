@@ -1,0 +1,12 @@
+# The runtime image does not COPY anything from the build context: the prebuilt
+# kb binary is bind-mounted from the host at runtime (see compose.yaml), so
+# build outputs are excluded here without affecting that mount.
+.git
+.github
+.env
+.tmp
+bin
+data
+*.sqlite3
+*.sqlite3-*
+kb

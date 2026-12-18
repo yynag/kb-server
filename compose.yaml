@@ -1,0 +1,102 @@
+# Generic knowledge-base base stack: kb (Go runtime image, :9025) + qdrant (:9024) + embedding (TEI, internal :80).
+# The kb image contains no Go toolchain and no binary: the host directory
+# ${KB_BIN_DIR:-./bin} holding the prebuilt kb binary (see README / Releases)
+# is mounted read-only at /app, and the container runs /app/kb serve.
+# Qdrant storage/snapshots reuse the existing named volumes (qdrant_storage / qdrant_snapshots).
+services:
+  kb:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kb:latest
+    restart: unless-stopped
+    ports:
+      - "9025:9025"
+    environment:
+      KB_LISTEN_ADDR: ":9025"
+      KB_DB_PATH: "/data/kb.sqlite3"
+      KB_ADMIN_TOKEN: "${KB_ADMIN_TOKEN:-}"
+      EMBEDDING_URL: "${EMBEDDING_URL:-http://embedding:80}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-BAAI/bge-m3}"
+      QDRANT_URL: "${QDRANT_URL:-http://qdrant:6333}"
+      QDRANT_COLLECTION: "${QDRANT_COLLECTION:-kb}"
+      QDRANT_API_KEY: "${QDRANT_API_KEY:-}"
+    volumes:
+      - type: bind
+        source: ${KB_BIN_DIR:-./bin}
+        target: /app
+        read_only: true
+      - kb_data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      embedding:
+        condition: service_started
+      qdrant:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "/app/kb", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:9024:6333"
+      - "127.0.0.1:6334:6334"
+    environment:
+      QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY:-}"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+      - qdrant_snapshots:/qdrant/snapshots
+
+  embedding:
+    image: ghcr.io/huggingface/text-embeddings-inference:86-1.10.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9030:80"
+    volumes:
+      - kb_models:/data
+    command:
+      - "--model-id"
+      - "BAAI/bge-m3"
+      - "--pooling"
+      - "cls"
+      - "--dtype"
+      - "float16"
+      - "--max-client-batch-size"
+      - "64"
+      - "--max-batch-tokens"
+      - "32768"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      # TEI serves plain HTTP on container port 80; bash /dev/tcp needs no extra binaries.
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/80'"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+volumes:
+  kb_data:
+    name: kb_data
+  # Tag every volume explicitly, mirroring the existing kb cache volume naming
+  # strategy (an existing TEI model cache can be reused by setting KB_MODELS_VOLUME).
+  kb_models:
+    name: ${KB_MODELS_VOLUME:-kb_models}
+  qdrant_storage:
+    name: qdrant_storage
+    external: true
+  qdrant_snapshots:
+    name: qdrant_snapshots
+    external: true

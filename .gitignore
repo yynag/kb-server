@@ -1,0 +1,15 @@
+# local configuration / secrets
+.env
+
+# prebuilt binaries (Releases download or `go build -o bin/kb .`)
+/bin/
+/kb
+*.exe
+
+# local runtime data
+/data/
+*.sqlite3
+*.sqlite3-*
+
+# scratch files
+.tmp/
