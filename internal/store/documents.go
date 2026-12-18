@@ -381,6 +381,35 @@ func (s *Store) SearchIDs(ctx context.Context, values []string) ([]IDMatch, erro
 	return out, nil
 }
 
+// SearchDocIDFragments returns documents whose doc_id contains substr,
+// ordered by doc_id. It backs path-fragment queries such as "cves/2021"
+// against nuclei template doc ids. LIKE wildcards in substr are escaped.
+func (s *Store) SearchDocIDFragments(ctx context.Context, substr string, limit int) ([]IDMatch, error) {
+	if substr == "" || limit <= 0 {
+		return []IDMatch{}, nil
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(substr)
+	rows, err := s.readDB.QueryContext(ctx,
+		`SELECT doc_id, kind FROM documents WHERE doc_id LIKE ? ESCAPE '\' ORDER BY doc_id LIMIT ?`,
+		"%"+escaped+"%", limit)
+	if err != nil {
+		return nil, fmt.Errorf("search doc_id fragments: %w", err)
+	}
+	defer rows.Close()
+	out := []IDMatch{}
+	for rows.Next() {
+		var m IDMatch
+		if err := rows.Scan(&m.DocID, &m.Kind); err != nil {
+			return nil, fmt.Errorf("scan doc_id fragment: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate doc_id fragments: %w", err)
+	}
+	return out, nil
+}
+
 // Summaries loads card metadata and section names for the given doc_ids in one
 // read snapshot. Unknown doc_ids are simply absent from the result map.
 func (s *Store) Summaries(ctx context.Context, docIDs []string) (map[string]DocSummary, error) {

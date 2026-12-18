@@ -20,10 +20,10 @@ import (
 func newMCPHandler(searcher *retrieval.Searcher, st *store.Store) *mcpserver.StreamableHTTPServer {
 	srv := mcpserver.NewMCPServer("kb", buildinfo.Version,
 		mcpserver.WithToolCapabilities(false),
-		mcpserver.WithInstructions("Generic knowledge base. Call search to find document cards (doc_id, title, kind, source, ids, sections, score), then call read with a doc_id to get the full text or a named section from SQLite; follow next_offset until null to read everything."),
+		mcpserver.WithInstructions("Generic knowledge base. Call search to find document cards (doc_id, title, kind, source, ids, sections, score), then call read with a doc_id to get the full text or a named section from SQLite; follow next_offset until null to read everything. Scores are absolute relevance in [0,1]: 1.0 = exact identifier or doc_id match; hybrid hits typically 0.4-0.85; below 0.1 is weak. Queries may be CVE/CWE/ATT&CK ids, doc_ids, or natural language (English or Chinese)."),
 	)
 	srv.AddTool(mcp.NewTool("search",
-		mcp.WithDescription("Search the knowledge base. Returns document cards with doc_id, title, kind, source, ids, available section names and score, fusing Qdrant semantic retrieval with SQLite FTS5 keyword search. Use read with a card's doc_id to fetch the document text."),
+		mcp.WithDescription("Search the knowledge base. Returns document cards with doc_id, title, kind, source, ids, available section names and score, fusing Qdrant semantic retrieval with SQLite FTS5 keyword search. Scores are absolute relevance in [0,1] (1.0 = exact identifier or doc_id match; below ~0.1 is weak). Exact CVE/CWE/ATT&CK ids and doc_ids resolve directly; Chinese queries are expanded with bilingual security terms. Use read with a card's doc_id to fetch the document text."),
 		mcp.WithString("query",
 			mcp.Description("Search query: natural language or keywords (CVE id, product, technique)."),
 			mcp.Required(),

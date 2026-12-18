@@ -827,8 +827,10 @@ func TestMCPSearchWithSemanticBackend(t *testing.T) {
 	if len(out.Results) != 3 {
 		t.Fatalf("results = %+v", out.Results)
 	}
-	if out.Results[0].DocID != "doc-sem" || out.Results[0].Match != "semantic" {
-		t.Errorf("first result = %+v, want semantic doc-sem", out.Results[0])
+	// doc-both matched both channels (keyword + semantic 0.77) and therefore
+	// outranks the semantic-only doc-sem (0.88) under absolute vector scoring.
+	if out.Results[0].DocID != "doc-both" || out.Results[0].Match != "hybrid" {
+		t.Errorf("first result = %+v, want hybrid doc-both", out.Results[0])
 	}
 	byID := map[string]retrieval.Card{}
 	for _, card := range out.Results {

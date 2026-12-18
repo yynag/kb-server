@@ -390,6 +390,99 @@ func TestSearchFailsWhenAllChannelsFail(t *testing.T) {
 	}
 }
 
+func TestSearchDocIDLookup(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	docs := []store.DocumentInput{
+		{Namespace: "cyber", DocID: "edb:12345", Kind: "exploit", Title: "EDB exploit", FullText: "exploit body"},
+		{Namespace: "cyber", DocID: "edb:2021", Kind: "exploit", Title: "Year-like exploit", FullText: "other body"},
+		{Namespace: "cyber", DocID: "nuclei:http/cves/2021/CVE-2021-44228.yaml", Kind: "nuclei_template", Title: "Log4j", FullText: "template body"},
+	}
+	if res, err := st.UpsertBatch(ctx, docs); err != nil || res.Succeeded != 3 {
+		t.Fatalf("seed: res=%+v err=%v", res, err)
+	}
+	s := NewSearcher(st, nil, nil)
+
+	for _, q := range []string{"edb:12345", "12345"} {
+		res, err := s.Search(ctx, q, 5)
+		if err != nil {
+			t.Fatalf("Search(%q): %v", q, err)
+		}
+		if len(res.Results) != 1 || res.Results[0].DocID != "edb:12345" || res.Results[0].Match != "doc_id" || res.Results[0].Score != 1.0 {
+			t.Errorf("Search(%q) = %+v, want exact doc_id hit", q, res.Results)
+		}
+	}
+
+	// A bare year must not be resolved as an EDB numeric id.
+	res, err := s.Search(ctx, "2021", 5)
+	if err != nil {
+		t.Fatalf("Search(2021): %v", err)
+	}
+	for _, c := range res.Results {
+		if c.DocID == "edb:2021" {
+			t.Errorf("bare year resolved as EDB id: %+v", c)
+		}
+	}
+
+	// Path fragment resolves nuclei template doc ids.
+	res, err = s.Search(ctx, "cves/2021", 5)
+	if err != nil {
+		t.Fatalf("Search(cves/2021): %v", err)
+	}
+	if len(res.Results) == 0 || res.Results[0].DocID != "nuclei:http/cves/2021/CVE-2021-44228.yaml" || res.Results[0].Match != "doc_id" {
+		t.Errorf("Search(cves/2021) = %+v, want nuclei path fragment hit", res.Results)
+	}
+}
+
+func TestSearchAttackIdentifiers(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	docs := []store.DocumentInput{
+		{Namespace: "cyber", DocID: "redsage:frameworks/T1486_Data Encrypted for Impact.md", Kind: "attck_framework", Title: "Data Encrypted for Impact", IDs: mustRaw(t, []string{"T1486"}), FullText: "ransomware encryption technique"},
+		{Namespace: "cyber", DocID: "redsage:frameworks/T1003.001_OS Credential Dumping.md", Kind: "attck_framework", Title: "OS Credential Dumping", IDs: mustRaw(t, []string{"T1003.001", "T1003"}), FullText: "credential dumping technique"},
+	}
+	if res, err := st.UpsertBatch(ctx, docs); err != nil || res.Succeeded != 2 {
+		t.Fatalf("seed: res=%+v err=%v", res, err)
+	}
+	s := NewSearcher(st, nil, nil)
+
+	res, err := s.Search(ctx, "T1486", 5)
+	if err != nil {
+		t.Fatalf("Search(T1486): %v", err)
+	}
+	if len(res.Results) != 1 || res.Results[0].DocID != "redsage:frameworks/T1486_Data Encrypted for Impact.md" || res.Results[0].Match != "identifier" || res.Results[0].Score != 1.0 {
+		t.Errorf("Search(T1486) = %+v, want identifier hit", res.Results)
+	}
+
+	// Lowercase codes are normalised and parent technique codes match subtasks.
+	res, err = s.Search(ctx, "t1003", 5)
+	if err != nil {
+		t.Fatalf("Search(t1003): %v", err)
+	}
+	if len(res.Results) != 1 || res.Results[0].Match != "identifier" {
+		t.Errorf("Search(t1003) = %+v, want identifier hit", res.Results)
+	}
+}
+
+func TestExpandQueryChineseRedTeam(t *testing.T) {
+	cases := map[string]string{
+		"提权":     "privilege escalation",
+		"内网横向移动": "lateral movement",
+		"永恒之蓝":   "eternalblue",
+		"冰蝎":     "behinder",
+		"勒索软件":   "ransomware",
+		"域控":     "domain controller",
+	}
+	for q, want := range cases {
+		if got := ExpandQuery(q); !strings.Contains(got, want) {
+			t.Errorf("ExpandQuery(%q) = %q, want substring %q", q, got, want)
+		}
+	}
+	if got := ExpandQuery("log4j injection xss"); got != "" {
+		t.Errorf("ExpandQuery(english) = %q, want empty", got)
+	}
+}
+
 func TestQdrantClientErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, strings.Repeat("x", 400), http.StatusInternalServerError)

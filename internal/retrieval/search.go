@@ -13,7 +13,10 @@ import (
 	"kb/internal/store"
 )
 
-var externalIDRe = regexp.MustCompile(`(?i)\b(?:CVE-\d{4}-\d{4,}|CWE-\d+)\b`)
+// externalIDRe recognises explicit external identifiers: CVE/CWE/GHSA ids and
+// ATT&CK-style codes (T####/TA####/DS####/S####/G####/M####/C####). Matches
+// take the exact-identifier path instead of hybrid similarity search.
+var externalIDRe = regexp.MustCompile(`(?i)\b(?:CVE-\d{4}-\d{4,}|CWE-\d+|GHSA(?:-[0-9A-Z]{4}){3}|(?:TA|DS|T|S|G|M|C)\d{4}(?:\.\d{3})?)\b`)
 
 // Card is one search result: a document-level summary, never a raw chunk.
 type Card struct {
@@ -25,7 +28,7 @@ type Card struct {
 	IDs       []string `json:"ids"`
 	Sections  []string `json:"sections"`
 	Score     float64  `json:"score"`
-	Match     string   `json:"match"` // semantic | keyword | hybrid
+	Match     string   `json:"match"` // semantic | keyword | hybrid | identifier | doc_id
 }
 
 // Result is the response payload of a search.
@@ -64,6 +67,11 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) (*Result
 	limit = normalizeLimit(limit)
 
 	res := &Result{Query: query, Limit: limit, Results: []Card{}}
+	if idRes, ok, err := s.searchDocID(ctx, query, limit); err != nil {
+		return nil, err
+	} else if ok {
+		return idRes, nil
+	}
 	if ids := externalIDRe.FindAllString(query, -1); len(ids) > 0 {
 		return s.searchIdentifiers(ctx, query, limit, ids)
 	}
@@ -154,24 +162,11 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) (*Result
 	if err != nil {
 		return nil, fmt.Errorf("load search candidates: %w", err)
 	}
-	vmin, vmax := 0.0, 1.0
 	fmin, fmax := 0.0, 1.0
-	hasV, hasF := false, false
+	hasF := false
 	for _, id := range candKeys {
 		if _, ok := summaries[id]; !ok {
 			continue
-		}
-		if v, ok := vmap[id]; ok {
-			if !hasV {
-				vmin, vmax, hasV = v, v, true
-			} else {
-				if v < vmin {
-					vmin = v
-				}
-				if v > vmax {
-					vmax = v
-				}
-			}
 		}
 		if f, ok := fmap[id]; ok {
 			if !hasF {
@@ -202,16 +197,28 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) (*Result
 		if !ok {
 			continue
 		}
+		// Absolute semantic relevance: bge-m3 cosine similarity on this corpus
+		// clusters in a narrow band (unrelated queries ~0.43-0.51, relevant
+		// hits ~0.62-0.80). Mapping that fixed window to [0,1] keeps scores
+		// comparable across queries (no per-query min-max normalization), so
+		// callers can threshold on an absolute value.
 		vnorm := 0.0
-		if v, ok := vmap[id]; ok && hasV {
-			if vmax > vmin {
-				vnorm = (v - vmin) / (vmax - vmin)
+		if v, ok := vmap[id]; ok {
+			vnorm = (v - vecSimFloor) / (vecSimCeil - vecSimFloor)
+			if vnorm < 0 {
+				vnorm = 0
+			} else if vnorm > 1 {
+				vnorm = 1
 			}
 		}
 		fnorm := 0.0
 		if f, ok := fmap[id]; ok && hasF {
 			if fmax > fmin {
 				fnorm = (f - fmin) / (fmax - fmin)
+			} else {
+				// Single keyword hit (or tied strengths): the document did
+				// match the keyword channel, so give it full keyword credit.
+				fnorm = 1
 			}
 		}
 		titleTerms := keywords(sum.Title)
@@ -311,6 +318,95 @@ func keywords(text string) []string {
 	return out
 }
 
+// cardFromSummary builds a result card from a stored document summary.
+func cardFromSummary(sum store.DocSummary, score float64, match string) Card {
+	return Card{
+		DocID: sum.DocID, Namespace: sum.Namespace, Title: sum.Title,
+		Kind: sum.Kind, Source: sum.Source, IDs: sum.IDs, Sections: sum.Sections,
+		Score: score, Match: match,
+	}
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeYear keeps bare 4-digit years (e.g. "2021") from being resolved as
+// an EDB numeric document id.
+func looksLikeYear(s string) bool {
+	return len(s) == 4 && s >= "1900" && s <= "2099"
+}
+
+// searchDocID resolves direct document-id queries before any similarity
+// search: an exact doc_id containing ':', a bare EDB numeric id ("32763" ->
+// "edb:32763"), or a doc_id path fragment ("cves/2021" matches nuclei
+// template paths). It returns ok=false when the query does not address a
+// document id so the normal hybrid search can run.
+func (s *Searcher) searchDocID(ctx context.Context, query string, limit int) (*Result, bool, error) {
+	cands := make([]string, 0, 2)
+	if strings.Contains(query, ":") {
+		cands = append(cands, query)
+	}
+	if isDigits(query) && len(query) >= 4 && !looksLikeYear(query) {
+		cands = append(cands, "edb:"+query)
+	}
+	if len(cands) > 0 {
+		sums, err := s.store.Summaries(ctx, cands)
+		if err != nil {
+			return nil, false, fmt.Errorf("load document ids: %w", err)
+		}
+		if len(sums) > 0 {
+			res := &Result{Query: query, Limit: limit, Results: []Card{}}
+			for _, id := range cands {
+				if sum, ok := sums[id]; ok {
+					res.Results = append(res.Results, cardFromSummary(sum, 1.0, "doc_id"))
+				}
+			}
+			if len(res.Results) > limit {
+				res.Results = res.Results[:limit]
+			}
+			res.Count = len(res.Results)
+			return res, true, nil
+		}
+	}
+	if strings.Contains(query, "/") {
+		matches, err := s.store.SearchDocIDFragments(ctx, query, limit)
+		if err != nil {
+			return nil, false, fmt.Errorf("search doc id fragments: %w", err)
+		}
+		if len(matches) > 0 {
+			ids := make([]string, 0, len(matches))
+			for _, m := range matches {
+				ids = append(ids, m.DocID)
+			}
+			sums, err := s.store.Summaries(ctx, ids)
+			if err != nil {
+				return nil, false, fmt.Errorf("load doc id fragments: %w", err)
+			}
+			res := &Result{Query: query, Limit: limit, Results: []Card{}}
+			for _, id := range ids {
+				if sum, ok := sums[id]; ok {
+					res.Results = append(res.Results, cardFromSummary(sum, 1.0, "doc_id"))
+				}
+			}
+			if len(res.Results) > limit {
+				res.Results = res.Results[:limit]
+			}
+			res.Count = len(res.Results)
+			return res, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
 // searchIdentifiers handles explicit CVE/CWE identifiers with exact SQLite
 // lookup instead of relying on semantic similarity. Unmatched identifiers
 // return an empty result (so unknown-ID queries do not hallucinate near docs).
@@ -373,14 +469,22 @@ func (s *Searcher) searchIdentifiers(ctx context.Context, query string, limit in
 	return res, nil
 }
 
+func isPayloadKind(kind string) bool {
+	return kind == "patt_markdown" || kind == "payload_collection" || kind == "payload_code"
+}
+
+func isExploitKind(kind string) bool {
+	return kind == "exploit" || strings.HasPrefix(kind, "exploitdb_")
+}
+
 func idPriority(kind string, cveQuery bool) int {
 	if cveQuery {
 		switch {
 		case kind == "cve_advisory":
 			return 0
-		case strings.HasPrefix(kind, "exploitdb_"):
+		case isExploitKind(kind):
 			return 1
-		case kind == "patt_markdown":
+		case isPayloadKind(kind):
 			return 2
 		case kind == "nuclei_template":
 			return 3
@@ -397,14 +501,16 @@ func idPriority(kind string, cveQuery bool) int {
 		return 1
 	case kind == "capec":
 		return 2
-	case kind == "nuclei_template":
+	case kind == "attck_framework":
 		return 3
-	case kind == "patt_markdown":
+	case kind == "nuclei_template":
 		return 4
-	case strings.HasPrefix(kind, "exploitdb_"):
+	case isPayloadKind(kind):
 		return 5
-	default:
+	case isExploitKind(kind):
 		return 6
+	default:
+		return 7
 	}
 }
 
@@ -412,8 +518,8 @@ func idPriority(kind string, cveQuery bool) int {
 // and defensive references rank above generic wiki/man/exploit metadata for
 // conceptual queries. The underlying document is still retrieved by id/read.
 func kindMultiplier(kind string) float64 {
-	if strings.HasPrefix(kind, "exploitdb_") {
-		return 0.65
+	if strings.HasPrefix(kind, "exploitdb_") || kind == "exploit" {
+		return 0.70
 	}
 	switch kind {
 	case "cwe":
@@ -424,18 +530,22 @@ func kindMultiplier(kind string) float64 {
 		return 1.15
 	case "attck_mitigation":
 		return 1.15
-	case "patt_markdown":
+	case "attck_framework":
+		return 1.05
+	case "patt_markdown", "payload_collection", "payload_code":
 		return 1.20
 	case "nuclei_template":
 		return 1.05
 	case "security_knowledge":
 		return 0.55
-	case "skill_tutorial":
+	case "skill_tutorial", "ctf_walkthrough":
 		return 0.75
-	case "tool_manual":
+	case "tool_manual", "tool_manpage":
 		return 0.60
-	case "tool_reference":
+	case "tool_reference", "kali_doc":
 		return 0.85
+	case "shellcode":
+		return 0.90
 	case "cve_advisory":
 		return 0.90
 	default:
@@ -453,6 +563,13 @@ const (
 	rrfK = 60.0
 	// maxHydrate bounds how many candidate doc_ids are hydrated from SQLite.
 	maxHydrate = 200
+
+	// vecSimFloor and vecSimCeil bound the bge-m3 cosine-similarity window
+	// that is mapped linearly onto [0,1] for the semantic score component.
+	// The values are calibrated on this corpus: unrelated queries sit at
+	// ~0.43-0.51 while relevant semantic hits sit at ~0.62-0.80.
+	vecSimFloor = 0.50
+	vecSimCeil  = 0.80
 )
 
 func (s *Searcher) semanticEnabled() bool {
