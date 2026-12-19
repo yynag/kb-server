@@ -35,6 +35,7 @@ cp .env.example .env
 | 变量 | 说明 | 默认值 |
 |---|---|---|
 | `KB_ADMIN_TOKEN` | 管理录入 API（`/admin/v1/...`）的 Bearer Token；留空则禁用该 API | 空 |
+| `KB_MCP_TOKEN` | MCP 端点（`/mcp`）的 Token；留空则回退 `KB_ADMIN_TOKEN`，两者皆空则禁用 `/mcp` | 空 |
 | `KB_BIN_DIR` | 宿主机预构建二进制目录，只读挂载到 `/app` | `./bin` |
 | `QDRANT_URL` | Compose 内 Qdrant 地址 | `http://qdrant:6333` |
 | `QDRANT_COLLECTION` | 查询的 Qdrant collection | `kb` |
@@ -56,7 +57,7 @@ docker compose up -d
 ## 4. 验证
 
 - 健康检查：`http://127.0.0.1:9025/healthz`
-- MCP 端点（Streamable HTTP）：`http://127.0.0.1:9025/mcp`
+- MCP 端点（Streamable HTTP）：`http://127.0.0.1:9025/mcp`（需 `Authorization: Bearer <KB_MCP_TOKEN>` 或 `?token=<KB_MCP_TOKEN>`；`KB_MCP_TOKEN` 未设时用 `KB_ADMIN_TOKEN`）
 - 管理录入 API：`http://127.0.0.1:9025/admin/v1/...`（需 `Authorization: Bearer <KB_ADMIN_TOKEN>`）
 
 ```bash

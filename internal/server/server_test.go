@@ -115,6 +115,7 @@ func (e *testEnv) mcpPost(body string) (int, http.Header, *rpcResponse) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		e.t.Fatalf("POST /mcp: %v", err)
@@ -318,6 +319,70 @@ func TestAdminAuth(t *testing.T) {
 	code, _, raw := disabled.adminRequest(http.MethodPost, "/admin/v1/documents/batch", "anything", body)
 	if code != http.StatusServiceUnavailable || !strings.Contains(string(raw), "KB_ADMIN_TOKEN") {
 		t.Errorf("disabled admin = %d %q", code, raw)
+	}
+}
+
+func TestMCPAuth(t *testing.T) {
+	env := newTestEnv(t, nil, "", "")
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"kb-test","version":"1.0"}}}`
+	do := func(target, authHeader string) (int, http.Header) {
+		req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("build mcp request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", target, err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header
+	}
+
+	cases := []struct {
+		name   string
+		target string
+		header string
+		want   int
+	}{
+		{"missing auth", env.url + "/mcp", "", http.StatusUnauthorized},
+		{"wrong bearer", env.url + "/mcp", "Bearer nope", http.StatusUnauthorized},
+		{"wrong scheme", env.url + "/mcp", "Basic " + testAdminToken, http.StatusUnauthorized},
+		{"bearer token", env.url + "/mcp", "Bearer " + testAdminToken, http.StatusOK},
+		{"query token", env.url + "/mcp?token=" + url.QueryEscape(testAdminToken), "", http.StatusOK},
+		{"wrong query token", env.url + "/mcp?token=nope", "", http.StatusUnauthorized},
+	}
+	for _, tc := range cases {
+		code, hdr := do(tc.target, tc.header)
+		if code != tc.want {
+			t.Errorf("%s: status = %d, want %d", tc.name, code, tc.want)
+		}
+		if tc.want == http.StatusUnauthorized && hdr.Get("WWW-Authenticate") != "Bearer" {
+			t.Errorf("%s: WWW-Authenticate = %q, want Bearer", tc.name, hdr.Get("WWW-Authenticate"))
+		}
+	}
+
+	// KB_MCP_TOKEN, when set, takes precedence over KB_ADMIN_TOKEN for /mcp.
+	scoped := newTestEnv(t, func(c *config.Config) { c.MCPToken = "mcp-only-token" }, "", "")
+	if code, _ := do(scoped.url+"/mcp", "Bearer "+testAdminToken); code != http.StatusUnauthorized {
+		t.Errorf("admin token with KB_MCP_TOKEN set = %d, want 401", code)
+	}
+	if code, _ := do(scoped.url+"/mcp", "Bearer mcp-only-token"); code != http.StatusOK {
+		t.Errorf("KB_MCP_TOKEN bearer = %d, want 200", code)
+	}
+	if code, _ := do(scoped.url+"/mcp?token=mcp-only-token", ""); code != http.StatusOK {
+		t.Errorf("KB_MCP_TOKEN query = %d, want 200", code)
+	}
+
+	// No token configured disables the MCP endpoint (fail closed).
+	disabled := newTestEnv(t, func(c *config.Config) { c.AdminToken = ""; c.MCPToken = "" }, "", "")
+	if code, _ := do(disabled.url+"/mcp", "Bearer anything"); code != http.StatusServiceUnavailable {
+		t.Errorf("disabled mcp = %d, want 503", code)
 	}
 }
 

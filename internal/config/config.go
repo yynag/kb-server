@@ -11,6 +11,7 @@ type Config struct {
 	ListenAddr       string
 	DBPath           string
 	AdminToken       string
+	MCPToken         string
 	EmbeddingURL     string
 	EmbeddingModel   string
 	QdrantURL        string
@@ -24,12 +25,22 @@ func FromEnv() Config {
 		ListenAddr:       env("KB_LISTEN_ADDR", ":9025"),
 		DBPath:           env("KB_DB_PATH", "/data/kb.sqlite3"),
 		AdminToken:       strings.TrimSpace(os.Getenv("KB_ADMIN_TOKEN")),
+		MCPToken:         strings.TrimSpace(os.Getenv("KB_MCP_TOKEN")),
 		EmbeddingURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("EMBEDDING_URL")), "/"),
 		EmbeddingModel:   env("EMBEDDING_MODEL", "BAAI/bge-m3"),
 		QdrantURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("QDRANT_URL")), "/"),
 		QdrantCollection: env("QDRANT_COLLECTION", "kb"),
 		QdrantAPIKey:     strings.TrimSpace(os.Getenv("QDRANT_API_KEY")),
 	}
+}
+
+// MCPAuthToken returns the token guarding the /mcp endpoint: KB_MCP_TOKEN
+// when set, otherwise KB_ADMIN_TOKEN.
+func (c Config) MCPAuthToken() string {
+	if c.MCPToken != "" {
+		return c.MCPToken
+	}
+	return c.AdminToken
 }
 
 // SemanticEnabled reports whether both the embedding service and Qdrant are

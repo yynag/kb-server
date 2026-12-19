@@ -2,8 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,10 +28,7 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		// Compare digests so the comparison time does not depend on token length.
-		providedSum := sha256.Sum256([]byte(provided))
-		tokenSum := sha256.Sum256([]byte(token))
-		if subtle.ConstantTimeCompare(providedSum[:], tokenSum[:]) != 1 {
+		if !tokenMatches(provided, token) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return

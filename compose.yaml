@@ -16,6 +16,7 @@ services:
       KB_LISTEN_ADDR: ":9025"
       KB_DB_PATH: "/data/kb.sqlite3"
       KB_ADMIN_TOKEN: "${KB_ADMIN_TOKEN:-}"
+      KB_MCP_TOKEN: "${KB_MCP_TOKEN:-}"
       EMBEDDING_URL: "${EMBEDDING_URL:-http://embedding:80}"
       EMBEDDING_MODEL: "${EMBEDDING_MODEL:-BAAI/bge-m3}"
       QDRANT_URL: "${QDRANT_URL:-http://qdrant:6333}"
