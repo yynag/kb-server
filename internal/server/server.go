@@ -26,9 +26,9 @@ type Server struct {
 }
 
 // New builds the HTTP server. The MCP endpoint exposes only the read-only
-// search/read tools and requires a token (KB_MCP_TOKEN, falling back to
-// KB_ADMIN_TOKEN) sent as a Bearer header or a ?token= query parameter;
-// ingestion lives under /admin/v1 and requires KB_ADMIN_TOKEN.
+// search/read tools and requires KB_MCP_TOKEN (required at startup) sent as the
+// raw Authorization header value or a ?token= query parameter; ingestion lives
+// under /admin/v1 and requires KB_ADMIN_TOKEN.
 func New(cfg config.Config, st *store.Store, searcher *retrieval.Searcher) *Server {
 	s := &Server{cfg: cfg, store: st, searcher: searcher}
 	s.mux = http.NewServeMux()
@@ -39,19 +39,18 @@ func New(cfg config.Config, st *store.Store, searcher *retrieval.Searcher) *Serv
 	return s
 }
 
-// requireMCPAuth guards the MCP endpoint. The token comes from KB_MCP_TOKEN
-// when set, otherwise KB_ADMIN_TOKEN; an unset token disables the endpoint
-// (fail closed). Callers may present it either as an "Authorization: Bearer
-// <token>" header or as a "?token=<token>" query parameter (for clients that
-// cannot set custom headers).
+// requireMCPAuth guards the MCP endpoint with KB_MCP_TOKEN. Callers may
+// present it either as the raw "Authorization: <token>" header value or as a
+// "?token=<token>" query parameter (for clients that cannot set custom
+// headers). The value is compared verbatim, without a Bearer scheme prefix.
 func (s *Server) requireMCPAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := s.cfg.MCPAuthToken()
+		token := s.cfg.MCPToken
 		if token == "" {
-			writeError(w, http.StatusServiceUnavailable, "mcp endpoint disabled: KB_MCP_TOKEN / KB_ADMIN_TOKEN is not set")
+			writeError(w, http.StatusServiceUnavailable, "mcp endpoint disabled: KB_MCP_TOKEN is not set")
 			return
 		}
-		if provided, ok := bearerToken(r.Header.Get("Authorization")); ok && tokenMatches(provided, token) {
+		if provided := strings.TrimSpace(r.Header.Get("Authorization")); tokenMatches(provided, token) {
 			next.ServeHTTP(w, r)
 			return
 		}

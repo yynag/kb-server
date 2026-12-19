@@ -51,6 +51,9 @@ func run(args []string) error {
 
 func serve() error {
 	cfg := config.FromEnv()
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

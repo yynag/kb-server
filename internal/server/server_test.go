@@ -21,7 +21,10 @@ import (
 	"kb/internal/store"
 )
 
-const testAdminToken = "test-admin-token"
+const (
+	testAdminToken = "test-admin-token"
+	testMCPToken   = "test-mcp-token"
+)
 
 type testEnv struct {
 	t     *testing.T
@@ -40,6 +43,7 @@ func newTestEnv(t *testing.T, mutate func(*config.Config), embedURL, qdrantURL s
 	}
 	cfg := config.Config{
 		AdminToken:       testAdminToken,
+		MCPToken:         testMCPToken,
 		EmbeddingURL:     embedURL,
 		EmbeddingModel:   "BAAI/bge-m3",
 		QdrantURL:        qdrantURL,
@@ -115,7 +119,7 @@ func (e *testEnv) mcpPost(body string) (int, http.Header, *rpcResponse) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+testAdminToken)
+	req.Header.Set("Authorization", testMCPToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		e.t.Fatalf("POST /mcp: %v", err)
@@ -351,10 +355,11 @@ func TestMCPAuth(t *testing.T) {
 		want   int
 	}{
 		{"missing auth", env.url + "/mcp", "", http.StatusUnauthorized},
-		{"wrong bearer", env.url + "/mcp", "Bearer nope", http.StatusUnauthorized},
-		{"wrong scheme", env.url + "/mcp", "Basic " + testAdminToken, http.StatusUnauthorized},
-		{"bearer token", env.url + "/mcp", "Bearer " + testAdminToken, http.StatusOK},
-		{"query token", env.url + "/mcp?token=" + url.QueryEscape(testAdminToken), "", http.StatusOK},
+		{"wrong token", env.url + "/mcp", "nope", http.StatusUnauthorized},
+		{"bearer scheme not accepted", env.url + "/mcp", "Bearer " + testMCPToken, http.StatusUnauthorized},
+		{"admin token rejected", env.url + "/mcp", testAdminToken, http.StatusUnauthorized},
+		{"raw header token", env.url + "/mcp", testMCPToken, http.StatusOK},
+		{"query token", env.url + "/mcp?token=" + url.QueryEscape(testMCPToken), "", http.StatusOK},
 		{"wrong query token", env.url + "/mcp?token=nope", "", http.StatusUnauthorized},
 	}
 	for _, tc := range cases {
@@ -365,24 +370,6 @@ func TestMCPAuth(t *testing.T) {
 		if tc.want == http.StatusUnauthorized && hdr.Get("WWW-Authenticate") != "Bearer" {
 			t.Errorf("%s: WWW-Authenticate = %q, want Bearer", tc.name, hdr.Get("WWW-Authenticate"))
 		}
-	}
-
-	// KB_MCP_TOKEN, when set, takes precedence over KB_ADMIN_TOKEN for /mcp.
-	scoped := newTestEnv(t, func(c *config.Config) { c.MCPToken = "mcp-only-token" }, "", "")
-	if code, _ := do(scoped.url+"/mcp", "Bearer "+testAdminToken); code != http.StatusUnauthorized {
-		t.Errorf("admin token with KB_MCP_TOKEN set = %d, want 401", code)
-	}
-	if code, _ := do(scoped.url+"/mcp", "Bearer mcp-only-token"); code != http.StatusOK {
-		t.Errorf("KB_MCP_TOKEN bearer = %d, want 200", code)
-	}
-	if code, _ := do(scoped.url+"/mcp?token=mcp-only-token", ""); code != http.StatusOK {
-		t.Errorf("KB_MCP_TOKEN query = %d, want 200", code)
-	}
-
-	// No token configured disables the MCP endpoint (fail closed).
-	disabled := newTestEnv(t, func(c *config.Config) { c.AdminToken = ""; c.MCPToken = "" }, "", "")
-	if code, _ := do(disabled.url+"/mcp", "Bearer anything"); code != http.StatusServiceUnavailable {
-		t.Errorf("disabled mcp = %d, want 503", code)
 	}
 }
 

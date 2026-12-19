@@ -1,6 +1,17 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestServeRequiresMCPToken(t *testing.T) {
+	t.Setenv("KB_MCP_TOKEN", "")
+	err := serve()
+	if err == nil || !strings.Contains(err.Error(), "KB_MCP_TOKEN") {
+		t.Fatalf("serve() without KB_MCP_TOKEN = %v, want error mentioning KB_MCP_TOKEN", err)
+	}
+}
 
 func TestHealthcheckTarget(t *testing.T) {
 	t.Setenv("KB_HEALTH_URL", "")

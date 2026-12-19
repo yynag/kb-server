@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"strings"
 )
@@ -34,13 +35,13 @@ func FromEnv() Config {
 	}
 }
 
-// MCPAuthToken returns the token guarding the /mcp endpoint: KB_MCP_TOKEN
-// when set, otherwise KB_ADMIN_TOKEN.
-func (c Config) MCPAuthToken() string {
-	if c.MCPToken != "" {
-		return c.MCPToken
+// Validate checks required runtime settings. KB_MCP_TOKEN is mandatory: the
+// service refuses to start without it.
+func (c Config) Validate() error {
+	if c.MCPToken == "" {
+		return errors.New("KB_MCP_TOKEN is required")
 	}
-	return c.AdminToken
+	return nil
 }
 
 // SemanticEnabled reports whether both the embedding service and Qdrant are
