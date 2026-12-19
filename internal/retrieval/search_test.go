@@ -91,7 +91,7 @@ func TestSearchHybridFusion(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Errorf("decode embedding request: %v", err)
 		}
-		if req.Model != "BAAI/bge-m3" || len(req.Input) != 1 || req.Input[0] != "log4j injection xss" {
+		if req.Model != "BAAI/bge-m3" || len(req.Input) != 1 || req.Input[0] != "log4j injection xss cross site scripting" {
 			t.Errorf("unexpected embedding request: %+v", req)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -190,12 +190,13 @@ func TestSearchHybridFusion(t *testing.T) {
 	if res.Results[0].Score <= res.Results[1].Score || res.Results[1].Score <= res.Results[2].Score {
 		t.Errorf("results not sorted by fused score: %+v", res.Results)
 	}
-	// doc-b is also found by both channels; doc-c only by FTS.
-	if res.Results[1].DocID != "doc-b" || res.Results[1].Match != "hybrid" {
-		t.Errorf("second result = %+v, want hybrid doc-b", res.Results[1])
+	// After acronym expansion ("xss" -> "cross site scripting") the FTS-only
+	// doc-c matches more query terms and edges out the hybrid doc-b.
+	if res.Results[1].DocID != "doc-c" || res.Results[1].Match != "keyword" {
+		t.Errorf("second result = %+v, want keyword doc-c", res.Results[1])
 	}
-	if res.Results[2].DocID != "doc-c" || res.Results[2].Match != "keyword" {
-		t.Errorf("third result = %+v, want keyword doc-c", res.Results[2])
+	if res.Results[2].DocID != "doc-b" || res.Results[2].Match != "hybrid" {
+		t.Errorf("third result = %+v, want hybrid doc-b", res.Results[2])
 	}
 }
 
@@ -478,8 +479,28 @@ func TestExpandQueryChineseRedTeam(t *testing.T) {
 			t.Errorf("ExpandQuery(%q) = %q, want substring %q", q, got, want)
 		}
 	}
-	if got := ExpandQuery("log4j injection xss"); got != "" {
-		t.Errorf("ExpandQuery(english) = %q, want empty", got)
+	if got := ExpandQuery("abc xyz"); got != "" {
+		t.Errorf("ExpandQuery(unknown english) = %q, want empty", got)
+	}
+	// Acronyms expand on word boundaries only: "rce" must not match inside
+	// "source", while a standalone token does expand.
+	if got := ExpandQuery("ssti"); !strings.Contains(got, "server side template injection") {
+		t.Errorf("ExpandQuery(ssti) = %q, want template injection expansion", got)
+	}
+	if got := ExpandQuery("source code"); strings.Contains(got, "remote code execution") {
+		t.Errorf("ExpandQuery(source code) = %q, acronym matched inside a word", got)
+	}
+	if got := ExpandQuery("cs 上线"); !strings.Contains(got, "cobalt strike") {
+		t.Errorf("ExpandQuery(cs 上线) = %q, want cobalt strike expansion", got)
+	}
+}
+
+func TestNormalizeQueryFullWidth(t *testing.T) {
+	if got := normalizeQuery("ｌｏｇ４ｊ"); got != "log4j" {
+		t.Errorf("normalizeQuery(full-width) = %q, want log4j", got)
+	}
+	if got := normalizeQuery("ＬＯＧ４Ｊ　x"); got != "LOG4J x" {
+		t.Errorf("normalizeQuery(full-width upper) = %q", got)
 	}
 }
 

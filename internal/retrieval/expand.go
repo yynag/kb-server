@@ -49,7 +49,7 @@ var zhEnPairs = []phrasePair{
 	{"提权工具", "privilege escalation tool"}, {"权限提升", "privilege escalation"},
 	{"权限维持", "persistence"}, {"持久化", "persistence"},
 	{"横向移动", "lateral movement"}, {"内网横向", "lateral movement"}, {"横向", "lateral movement"},
-	{"内网渗透", "internal network penetration"}, {"内网", "internal network"},
+	{"内网渗透", "internal network penetration penetration testing red teaming"}, {"内网", "internal network"},
 	{"域渗透", "active directory penetration"}, {"活动目录", "active directory domain"},
 	{"域控制器", "domain controller"}, {"域控", "domain controller"},
 	{"免杀", "evasion antivirus bypass"}, {"绕过", "bypass"},
@@ -142,6 +142,48 @@ var enSynPairs = []phrasePair{
 	{"exporter data", "exporter metrics monitoring"},
 	{"releasing allocated", "memory release lifetime"},
 	{"without encryption", "unencrypted cleartext transmission"},
+
+	// Acronym expansions (matched on word boundaries; see containsPhrase).
+	{"xss", "cross site scripting"},
+	{"ssti", "server side template injection"},
+	{"ssrf", "server side request forgery"},
+	{"xxe", "xml external entity"},
+	{"crlf", "carriage return line feed"},
+	{"lfi", "local file inclusion"},
+	{"rfi", "remote file inclusion"},
+	{"sqli", "sql injection"},
+	{"rce", "remote code execution"},
+	{"csrf", "cross site request forgery"},
+	{"idor", "insecure direct object reference"},
+	{"jwt", "json web token"},
+	{"privesc", "privilege escalation"},
+	{"c2", "command and control"},
+	{"cs", "cobalt strike"},
+}
+
+// isWordByte reports whether b can be part of an ASCII word for phrase
+// boundary checks.
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+// containsPhrase reports whether key occurs in low with non-word boundaries
+// on both sides, so short acronyms (e.g. "rce") do not match inside longer
+// words (e.g. "source").
+func containsPhrase(low, key string) bool {
+	for from := 0; from+len(key) <= len(low); {
+		i := strings.Index(low[from:], key)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(key)
+		if (i == 0 || !isWordByte(low[i-1])) && (end == len(low) || !isWordByte(low[end])) {
+			return true
+		}
+		from = i + 1
+	}
+	return false
 }
 
 // ExpandQuery appends bilingual synonyms for known security concepts. It
@@ -155,7 +197,7 @@ func ExpandQuery(q string) string {
 		}
 	}
 	for _, p := range enSynPairs {
-		if strings.Contains(low, p.key) {
+		if containsPhrase(low, p.key) {
 			parts = append(parts, p.value)
 		}
 	}

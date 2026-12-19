@@ -60,7 +60,7 @@ func NewSearcher(st *store.Store, embedder *EmbeddingClient, qdrant *QdrantClien
 // A failing channel degrades to the other one with a warning instead of
 // failing the whole search; only losing both channels is an error.
 func (s *Searcher) Search(ctx context.Context, query string, limit int) (*Result, error) {
-	query = strings.TrimSpace(query)
+	query = strings.TrimSpace(normalizeQuery(query))
 	if query == "" {
 		return nil, errors.New("query is required")
 	}
@@ -276,10 +276,17 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) (*Result
 	}
 	for _, r := range ranked {
 		sum := summaries[r.docID]
+		// Curated-kind multipliers can push a raw score above 1; clamp the
+		// published score to the documented [0,1] absolute-relevance scale
+		// (ranking still uses the unclamped value).
+		score := r.score
+		if score > 1 {
+			score = 1
+		}
 		card := Card{
 			DocID: sum.DocID, Namespace: sum.Namespace, Title: sum.Title,
 			Kind: sum.Kind, Source: sum.Source, IDs: sum.IDs, Sections: sum.Sections,
-			Score: math.Round(r.score*1e6) / 1e6,
+			Score: math.Round(score*1e6) / 1e6,
 		}
 		switch {
 		case r.sem && r.keyword:
@@ -325,6 +332,29 @@ func cardFromSummary(sum store.DocSummary, score float64, match string) Card {
 		Kind: sum.Kind, Source: sum.Source, IDs: sum.IDs, Sections: sum.Sections,
 		Score: score, Match: match,
 	}
+}
+
+// normalizeQuery folds full-width ASCII variants (U+FF01..U+FF5E) and the
+// ideographic space U+3000 into their ASCII equivalents so queries typed in
+// full-width form behave like the plain form.
+func normalizeQuery(q string) string {
+	var b strings.Builder
+	b.Grow(len(q))
+	for _, r := range q {
+		switch {
+		case r >= '０' && r <= '９':
+			b.WriteRune(r - '０' + '0')
+		case r >= 'Ａ' && r <= 'Ｚ':
+			b.WriteRune(r - 'Ａ' + 'A')
+		case r >= 'ａ' && r <= 'ｚ':
+			b.WriteRune(r - 'ａ' + 'a')
+		case r == '\u3000':
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func isDigits(s string) bool {
