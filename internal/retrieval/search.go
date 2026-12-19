@@ -518,10 +518,12 @@ func idPriority(kind string, cveQuery bool) int {
 // and defensive references rank above generic wiki/man/exploit metadata for
 // conceptual queries. The underlying document is still retrieved by id/read.
 func kindMultiplier(kind string) float64 {
-	if strings.HasPrefix(kind, "exploitdb_") || kind == "exploit" {
+	if strings.HasPrefix(kind, "exploitdb_") {
 		return 0.70
 	}
 	switch kind {
+	case "exploit":
+		return 0.85
 	case "cwe":
 		return 1.35
 	case "owasp":
